@@ -13,7 +13,16 @@
 	"upload_source_maps": true,
 	"compatibility_flags": [
 		"nodejs_compat"
-	]
+	],
+	"cache": {
+		"enabled": true
+	},
+	"exports": {
+		"default": { "type": "worker", "cache": { "enabled": false } },
+		"TheBlockIsHot": { "type": "worker", "cache": { "enabled": true } },
+		"BlingBlingLedger": { "type": "worker", "cache": { "enabled": true } },
+		"MannieFreshReceipts": { "type": "worker", "cache": { "enabled": true } }
+	}
 	/**
 	 * Smart Placement
 	 * https://developers.cloudflare.com/workers/configuration/smart-placement/#smart-placement
