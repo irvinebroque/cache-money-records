@@ -18,6 +18,25 @@ interface LedgerProps {
 	vault: string;
 }
 
+interface DemoFlowStep {
+	readonly label: string;
+	readonly detail: string;
+}
+
+interface DemoPage {
+	readonly slug: string;
+	readonly title: string;
+	readonly kicker: string;
+	readonly summary: string;
+	readonly feature: string;
+	readonly method: "GET" | "POST";
+	readonly apiPath: string;
+	readonly headers?: Readonly<Record<string, string>>;
+	readonly flow: readonly DemoFlowStep[];
+	readonly watch: readonly string[];
+	readonly experiment: string;
+}
+
 const LABEL = "Cache Money Records";
 const JSON_TYPE = "application/json; charset=utf-8";
 const HTML_TYPE = "text/html; charset=utf-8";
@@ -60,6 +79,85 @@ const MONEY_RECORDS = [
 		cacheAngle: "ctx.props keeps authenticated cache entries separated without keying on bearer tokens.",
 	},
 ] as const satisfies readonly MoneyRecord[];
+
+const DEMO_PAGES = [
+	{
+		slug: "the-block-is-hot",
+		title: "The Block Is Hot",
+		kicker: "Cached catalog reads with Vary",
+		summary: "One record URL can return HTML or JSON. The gateway normalizes Accept, then the cached TheBlockIsHot entrypoint owns the cache headers, tags, and variants.",
+		feature: "Vary: Accept plus stale-while-revalidate on a named WorkerEntrypoint",
+		method: "GET",
+		apiPath: "/api/records/tha-block-is-hot",
+		headers: { Accept: "application/json" },
+		flow: [
+			{ label: "Client", detail: "Requests the catalog record as JSON." },
+			{ label: "Default gateway", detail: "Always runs because cache is disabled for default." },
+			{ label: "Workers Cache", detail: "Looks up TheBlockIsHot by entrypoint, path, version, and Accept variant." },
+			{ label: "TheBlockIsHot", detail: "Runs only on MISS, prices the record, and returns Cache-Control, Vary, and Cache-Tag." },
+			{ label: "Response", detail: "HIT skips the entrypoint. MISS stores the response for the next request." },
+		],
+		watch: ["Cf-Cache-Status should move from MISS to HIT after deployment.", "runId and pricedAt stay stable on HIT.", "Vary: Accept means HTML and JSON are separate cached variants."],
+		experiment: "Run the same request twice, then change Accept to text/html and watch it fill a separate variant.",
+	},
+	{
+		slug: "bling-bling-ledger",
+		title: "Bling Bling Ledger",
+		kicker: "Authenticated cache entries partitioned by ctx.props",
+		summary: "The gateway accepts an Authorization header, strips it before the cached call, and passes the payee through ctx.props so each artist gets a safe ledger cache entry.",
+		feature: "Per-user caching without keying the cache on bearer tokens",
+		method: "GET",
+		apiPath: "/api/royalties/bling-bling",
+		headers: { Accept: "application/json", Authorization: "Bearer mannie-fresh" },
+		flow: [
+			{ label: "Client", detail: "Sends an authenticated royalty lookup." },
+			{ label: "Default gateway", detail: "Authenticates the bearer, strips Authorization, and sets props.artist." },
+			{ label: "Workers Cache", detail: "Keys BlingBlingLedger by entrypoint, path, and ctx.props." },
+			{ label: "BlingBlingLedger", detail: "Runs expensive royalty math only on MISS and tags ledger responses." },
+			{ label: "Response", detail: "A different artist receives a different cached ledger for the same URL path." },
+		],
+		watch: ["Authorization is accepted by the gateway but does not reach the cached entrypoint.", "payee comes from ctx.props.", "Cache-Tag includes ledger, record, and payee tags for targeted purge."],
+		experiment: "Change the bearer to juvenile or add ?artist=juvenile to see a separate cache entry for the same record path.",
+	},
+	{
+		slug: "mannie-fresh-receipts",
+		title: "Mannie Fresh Receipts",
+		kicker: "Custom cache keys collapse campaign noise",
+		summary: "Tracking parameters are useful for marketing and terrible for hit ratio. The gateway forwards the request with cf.cacheKey so utm_source does not create a new receipt cache entry.",
+		feature: "Gateway-selected cf.cacheKey for a cached inner entrypoint",
+		method: "GET",
+		apiPath: "/api/mannie-fresh/receipts?era=late-90s&utm_source=mixtape",
+		headers: { Accept: "application/json" },
+		flow: [
+			{ label: "Client", detail: "Requests producer receipts with noisy campaign params." },
+			{ label: "Default gateway", detail: "Keeps era and drops tracking params from the cache key." },
+			{ label: "Workers Cache", detail: "Looks up MannieFreshReceipts under /api/mannie-fresh/receipts?era=late-90s." },
+			{ label: "MannieFreshReceipts", detail: "Runs only on MISS and issues producer receipt data." },
+			{ label: "Response", detail: "Different utm_source values share one cached response." },
+		],
+		watch: ["cacheDemo.customCacheKey shows the canonical key.", "utm_source is ignored for caching but still allowed on the public URL.", "The receipt response is tagged by producer and record."],
+		experiment: "Change utm_source to anything. The canonical cache key stays the same.",
+	},
+	{
+		slug: "back-that-cache-up",
+		title: "Back That Cache Up",
+		kicker: "Programmatic purge from the owning entrypoints",
+		summary: "A write path cannot be cached, but it can invalidate every cached read model that depends on the changed record. Each cached entrypoint purges its own tags.",
+		feature: "ctx.cache.purge({ tags }) scoped to the entrypoint that owns cached responses",
+		method: "POST",
+		apiPath: "/api/back-that-cache-up/bling-bling",
+		headers: { Accept: "application/json" },
+		flow: [
+			{ label: "Client", detail: "Posts a record update event for Bling Bling." },
+			{ label: "Default gateway", detail: "Runs because POST is not cacheable and routes the write." },
+			{ label: "Purge fanout", detail: "Calls invalidateRecord on TheBlockIsHot, BlingBlingLedger, and MannieFreshReceipts." },
+			{ label: "Owned caches", detail: "Each entrypoint calls ctx.cache.purge for its own tags." },
+			{ label: "Next read", detail: "The next GET misses, recomputes, and stores fresh money records." },
+		],
+		watch: ["The response contains one purge result per cached entrypoint.", "The write response is Cache-Control: no-store.", "After purge, the next matching GET should be MISS before returning to HIT."],
+		experiment: "Load a record twice to warm it, run this purge, then load the record again.",
+	},
+] as const satisfies readonly DemoPage[];
 
 type RecordSlug = (typeof MONEY_RECORDS)[number]["slug"];
 
@@ -242,6 +340,20 @@ export default {
 
 		if (isRead(request) && url.pathname === "/") {
 			return maybeHead(request, html(renderHome(url), {
+				headers: {
+					"Cache-Control": "no-store",
+					"X-Cache-Money-Gateway": "default-entrypoint-always-runs",
+				},
+			}));
+		}
+
+		if (isRead(request) && url.pathname.startsWith("/demo/")) {
+			const demo = findDemoPage(url.pathname);
+			if (!demo) {
+				return html(renderNotFoundPage(url), { status: 404, headers: { "Cache-Control": "no-store" } });
+			}
+
+			return maybeHead(request, html(renderDemoPage(url, demo), {
 				headers: {
 					"Cache-Control": "no-store",
 					"X-Cache-Money-Gateway": "default-entrypoint-always-runs",
@@ -538,57 +650,245 @@ function formatUsd(cents: number): string {
 	return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(cents / 100);
 }
 
+function findDemoPage(pathname: string): DemoPage | undefined {
+	const slug = slugAfter(pathname, "/demo/");
+	return DEMO_PAGES.find((demo) => demo.slug === slug);
+}
+
 function renderHome(url: URL): string {
-	const origin = escapeHtml(url.origin);
+	const cards = DEMO_PAGES.map((demo) => `
+		<a class="card demo-card" href="/demo/${escapeHtml(demo.slug)}">
+			<span class="eyebrow">${escapeHtml(demo.kicker)}</span>
+			<strong>${escapeHtml(demo.title)}</strong>
+			<span>${escapeHtml(demo.summary)}</span>
+			<code>${escapeHtml(demo.method)} ${escapeHtml(demo.apiPath)}</code>
+		</a>`).join("");
+
+	return pageShell("Cache Money Records", `
+		<section class="hero">
+			<p class="badge">Workers Cache demo</p>
+			<h1>Cache Money Records</h1>
+			<p>We are not selling records. We are cashing money records: cached catalog reads, per-artist royalty ledgers, custom cache keys, Vary, stale-while-revalidate, and purges by tag.</p>
+			<p class="muted">Open each page to see a request flow diagram plus the live request and response. Deployed Workers show <code>Cf-Cache-Status</code>; local dev still shows the request path and response contract.</p>
+		</section>
+
+		<section class="grid cards" aria-label="Demo pages">
+			${cards}
+		</section>
+
+		<section class="panel">
+			<h2>Fast path to verify cache behavior</h2>
+			<p>Deploy, then run the same request twice and compare <code>Cf-Cache-Status</code> plus the body <code>runId</code>.</p>
+			<pre><code>curl -i -H 'Accept: application/json' ${escapeHtml(url.origin)}/api/records/bling-bling</code></pre>
+		</section>
+	`);
+}
+
+function renderDemoPage(url: URL, demo: DemoPage): string {
+	const demoJson = JSON.stringify({ method: demo.method, apiPath: demo.apiPath, headers: demo.headers ?? {} }).replace(/</g, "\\u003c");
+	const requestPreview = formatDemoRequest(url.origin, demo);
+	const flow = demo.flow.map((step, index) => `
+		<li>
+			<span class="step-index">${index + 1}</span>
+			<strong>${escapeHtml(step.label)}</strong>
+			<span>${escapeHtml(step.detail)}</span>
+		</li>`).join("");
+	const watch = demo.watch.map((item) => `<li>${escapeHtml(item)}</li>`).join("");
+
+	return pageShell(`${demo.title} - Cache Money Records`, `
+		<nav class="crumb"><a href="/">Cache Money Records</a> / ${escapeHtml(demo.title)}</nav>
+		<section class="hero detail-hero">
+			<p class="badge">${escapeHtml(demo.kicker)}</p>
+			<h1>${escapeHtml(demo.title)}</h1>
+			<p>${escapeHtml(demo.summary)}</p>
+			<p class="muted">Feature: <code>${escapeHtml(demo.feature)}</code></p>
+		</section>
+
+		<section class="panel">
+			<h2>Reference Architecture</h2>
+			<ol class="flow-diagram">${flow}</ol>
+		</section>
+
+		<section class="grid two-up">
+			<div class="panel">
+				<h2>Request Sent</h2>
+				<pre data-request><code>${escapeHtml(requestPreview)}</code></pre>
+				<button data-run type="button">Run request again</button>
+				<p class="muted">${escapeHtml(demo.experiment)}</p>
+			</div>
+
+			<div class="panel">
+				<h2>What To Watch</h2>
+				<ul class="watch-list">${watch}</ul>
+			</div>
+		</section>
+
+		<section class="grid two-up">
+			<div class="panel response-panel">
+				<h2>Response Headers</h2>
+				<p class="status" data-status>Sending request...</p>
+				<pre><code data-response-headers>Waiting for response...</code></pre>
+			</div>
+			<div class="panel response-panel">
+				<h2>Response Body</h2>
+				<pre><code data-response-body>Waiting for response...</code></pre>
+			</div>
+		</section>
+	`, renderDemoScript(demoJson));
+}
+
+function renderNotFoundPage(url: URL): string {
+	return pageShell("Not found - Cache Money Records", `
+		<section class="hero">
+			<p class="badge">404</p>
+			<h1>That crate is not in the vault</h1>
+			<p>Try one of the demo pages from the home page.</p>
+			<p><a href="${escapeHtml(url.origin)}/">Back to Cache Money Records</a></p>
+		</section>
+	`);
+}
+
+function pageShell(title: string, body: string, script = ""): string {
 	return `<!doctype html>
 <html lang="en">
 <head>
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
-	<title>Cache Money Records</title>
-	<style>
-		body { margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: #101010; color: #f4f1e8; }
-		main { max-width: 920px; margin: 0 auto; padding: 48px 20px; }
-		a { color: #8ee3ff; }
-		.card { border: 1px solid #3c392f; border-radius: 16px; padding: 20px; margin: 18px 0; background: #181713; }
-		code { color: #ffd166; white-space: pre-wrap; }
-		.badge { display: inline-block; border: 1px solid #ffd166; border-radius: 999px; padding: 4px 10px; color: #ffd166; }
-	</style>
+	<title>${escapeHtml(title)}</title>
+	<style>${globalStyles()}</style>
 </head>
 <body>
 	<main>
-		<p class="badge">Workers Cache demo</p>
-		<h1>Cache Money Records</h1>
-		<p>We are not selling records. We are cashing money records: cached catalog reads, per-artist royalty ledgers, custom cache keys, Vary, stale-while-revalidate, and purges by tag.</p>
-
-		<section class="card">
-			<h2>The Block Is Hot</h2>
-			<p>Catalog reads go through <code>TheBlockIsHot</code>, a cached entrypoint with <code>Vary: Accept</code>.</p>
-			<p><a href="/api/records/tha-block-is-hot">/api/records/tha-block-is-hot</a></p>
-			<code>curl -i -H 'Accept: application/json' ${origin}/api/records/bling-bling</code>
-		</section>
-
-		<section class="card">
-			<h2>Bling Bling Ledger</h2>
-			<p>The gateway strips <code>Authorization</code>, passes the payee in <code>ctx.props</code>, and caches the expensive ledger per artist.</p>
-			<p><a href="/api/royalties/bling-bling?artist=juvenile">/api/royalties/bling-bling?artist=juvenile</a></p>
-			<code>curl -i -H 'Authorization: Bearer mannie-fresh' ${origin}/api/royalties/back-that-azz-up</code>
-		</section>
-
-		<section class="card">
-			<h2>Mannie Fresh Receipts</h2>
-			<p>The gateway uses <code>cf.cacheKey</code> so tracking params do not explode the cache.</p>
-			<p><a href="/api/mannie-fresh/receipts?era=late-90s&utm_source=mixtape">/api/mannie-fresh/receipts?era=late-90s&amp;utm_source=mixtape</a></p>
-		</section>
-
-		<section class="card">
-			<h2>Back That Cache Up</h2>
-			<p>A write path purges all cached entrypoints that tagged the record.</p>
-			<code>curl -i -X POST ${origin}/api/back-that-cache-up/bling-bling</code>
-		</section>
+		${body}
 	</main>
+	${script}
 </body>
 </html>`;
+}
+
+function formatDemoRequest(origin: string, demo: DemoPage): string {
+	const lines = [`${demo.method} ${demo.apiPath} HTTP/1.1`, `Host: ${new URL(origin).host}`];
+	for (const [name, value] of Object.entries(demo.headers ?? {})) {
+		lines.push(`${name}: ${value}`);
+	}
+
+	return lines.join("\n");
+}
+
+function renderDemoScript(demoJson: string): string {
+	return `<script type="module">
+const demo = ${demoJson};
+const statusEl = document.querySelector("[data-status]");
+const headersEl = document.querySelector("[data-response-headers]");
+const bodyEl = document.querySelector("[data-response-body]");
+const runButton = document.querySelector("[data-run]");
+
+function importantHeaders(response) {
+	const names = ["cf-cache-status", "cache-control", "vary", "cache-tag", "x-cache-money-gateway", "x-cache-money-stage", "x-cache-money-entrypoint", "content-type"];
+	const rows = [];
+	for (const name of names) {
+		const value = response.headers.get(name);
+		if (value) rows.push(name + ": " + value);
+	}
+	if (!response.headers.get("cf-cache-status")) rows.push("cf-cache-status: not present in local dev or before deployment");
+	return rows.join("\\n");
+}
+
+function prettyBody(text, contentType) {
+	if (contentType.includes("application/json")) {
+		try {
+			return JSON.stringify(JSON.parse(text), null, 2);
+		} catch (_) {
+			return text;
+		}
+	}
+	return text;
+}
+
+async function runDemo() {
+	statusEl.textContent = "Sending " + demo.method + " " + demo.apiPath + "...";
+	headersEl.textContent = "Waiting for response...";
+	bodyEl.textContent = "Waiting for response...";
+	runButton.disabled = true;
+	const started = performance.now();
+	try {
+		const init = { method: demo.method, headers: demo.headers };
+		const response = await fetch(demo.apiPath, init);
+		const elapsed = Math.round(performance.now() - started);
+		const text = await response.text();
+		statusEl.textContent = response.status + " " + response.statusText + " in " + elapsed + "ms";
+		headersEl.textContent = importantHeaders(response);
+		bodyEl.textContent = prettyBody(text, response.headers.get("content-type") || "");
+	} catch (error) {
+		statusEl.textContent = "Request failed";
+		headersEl.textContent = "No response headers";
+		bodyEl.textContent = error instanceof Error ? error.message : String(error);
+	} finally {
+		runButton.disabled = false;
+	}
+}
+
+runButton.addEventListener("click", runDemo);
+runDemo();
+</script>`;
+}
+
+function globalStyles(): string {
+	return `
+:root {
+	color-scheme: dark;
+	--bg: #0b0b0d;
+	--panel: #151414;
+	--panel-strong: #1e1b16;
+	--line: #393226;
+	--text: #f7f0df;
+	--muted: #b7ad98;
+	--gold: #ffd166;
+	--blue: #8ee3ff;
+	--green: #89f7b3;
+}
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100vh; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: radial-gradient(circle at top left, #33230b, transparent 34rem), var(--bg); color: var(--text); }
+main { width: min(1120px, calc(100vw - 32px)); margin: 0 auto; padding: 44px 0 72px; }
+a { color: var(--blue); text-decoration: none; }
+a:hover { text-decoration: underline; }
+h1 { max-width: 850px; margin: 12px 0 18px; font-size: clamp(2.4rem, 8vw, 6rem); line-height: 0.9; letter-spacing: -0.08em; }
+h2 { margin: 0 0 14px; font-size: 1rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--gold); }
+p { line-height: 1.65; }
+code { color: var(--gold); }
+pre { overflow: auto; margin: 0; padding: 16px; border: 1px solid #302a20; border-radius: 14px; background: #080807; color: var(--green); line-height: 1.5; }
+button { border: 0; border-radius: 999px; margin: 16px 0 8px; padding: 10px 16px; background: var(--gold); color: #15100a; font: inherit; font-weight: 800; cursor: pointer; }
+button:disabled { cursor: wait; opacity: 0.6; }
+.hero { margin-bottom: 28px; }
+.hero p { max-width: 840px; font-size: 1.05rem; }
+.detail-hero h1 { max-width: 1000px; }
+.badge, .eyebrow { display: inline-block; border: 1px solid var(--gold); border-radius: 999px; padding: 4px 10px; color: var(--gold); font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.08em; }
+.muted { color: var(--muted); }
+.grid { display: grid; gap: 18px; }
+.cards { grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+.two-up { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; margin-top: 18px; }
+.card, .panel { border: 1px solid var(--line); border-radius: 20px; background: color-mix(in srgb, var(--panel) 92%, black); box-shadow: 0 18px 50px rgb(0 0 0 / 28%); }
+.card { display: flex; min-height: 260px; flex-direction: column; gap: 14px; padding: 22px; color: var(--text); }
+.card strong { font-size: 1.45rem; letter-spacing: -0.04em; }
+.card span:not(.eyebrow) { color: var(--muted); line-height: 1.55; }
+.card code { margin-top: auto; font-size: 0.78rem; white-space: pre-wrap; }
+.panel { padding: 22px; }
+.crumb { margin-bottom: 22px; color: var(--muted); }
+.flow-diagram { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; margin: 0; padding: 0; list-style: none; }
+.flow-diagram li { position: relative; min-height: 210px; padding: 18px; border: 1px solid #493d2a; border-radius: 18px; background: linear-gradient(180deg, var(--panel-strong), #12110f); }
+.flow-diagram li:not(:last-child)::after { content: "->"; position: absolute; top: 50%; right: -18px; z-index: 1; color: var(--gold); font-weight: 900; }
+.flow-diagram strong { display: block; margin: 18px 0 10px; color: var(--text); }
+.flow-diagram span:not(.step-index) { color: var(--muted); line-height: 1.5; }
+.step-index { display: inline-grid; width: 28px; height: 28px; place-items: center; border-radius: 50%; background: var(--gold); color: #15100a; font-weight: 900; }
+.watch-list { margin: 0; padding-left: 20px; color: var(--muted); line-height: 1.65; }
+.status { margin-top: -6px; color: var(--blue); }
+.response-panel pre { max-height: 520px; }
+@media (max-width: 860px) {
+	.two-up, .flow-diagram { grid-template-columns: 1fr; }
+	.flow-diagram li { min-height: unset; }
+	.flow-diagram li:not(:last-child)::after { content: "down"; top: auto; right: 18px; bottom: -18px; }
+}
+`;
 }
 
 function renderRecordList(body: { records: readonly { title: string; slug: string; artist: string; cacheAngle: string }[]; runId: string; pricedAt: string }): string {

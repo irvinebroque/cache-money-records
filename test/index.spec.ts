@@ -6,7 +6,21 @@ describe("Cache Money Records worker", () => {
 		const response = await SELF.fetch("https://example.com/");
 		expect(response.status).toBe(200);
 		expect(response.headers.get("content-type")).toContain("text/html");
-		expect(await response.text()).toContain("Cache Money Records");
+		const body = await response.text();
+		expect(body).toContain("Cache Money Records");
+		expect(body).toContain("/demo/the-block-is-hot");
+	});
+
+	it("serves explanatory pages with request flow and live response panels", async () => {
+		const response = await SELF.fetch("https://example.com/demo/bling-bling-ledger");
+		expect(response.status).toBe(200);
+		expect(response.headers.get("content-type")).toContain("text/html");
+
+		const body = await response.text();
+		expect(body).toContain("Reference Architecture");
+		expect(body).toContain("GET /api/royalties/bling-bling HTTP/1.1");
+		expect(body).toContain("Response Headers");
+		expect(body).toContain("ctx.props");
 	});
 
 	it("returns cacheable record data from the inner records entrypoint", async () => {
