@@ -33,12 +33,12 @@ npx wrangler deploy
 
 The demo pages are separate from the API endpoints. Each page shows a reference architecture diagram, the exact request it sends, response headers, and response body.
 
-| Page | API request | Workers Cache feature |
+| Page | API request | Point |
 | --- | --- | --- |
-| `/demo/the-block-is-hot` | `GET /api/records/tha-block-is-hot` | Cached named entrypoint, `Vary: Accept`, stale-while-revalidate |
-| `/demo/bling-bling-ledger` | `GET /api/royalties/bling-bling` | Authenticated caching with `ctx.props` in the cache key |
-| `/demo/mannie-fresh-receipts` | `GET /api/mannie-fresh/receipts?era=late-90s&utm_source=mixtape` | Custom `cf.cacheKey` to ignore tracking params |
-| `/demo/back-that-cache-up` | `POST /api/back-that-cache-up/bling-bling` | Programmatic purge by tag from owning entrypoints |
+| `/demo/the-block-is-hot` | `GET /api/records/tha-block-is-hot` | Render once on MISS, then serve the cached representation without running the inner entrypoint. |
+| `/demo/bling-bling-ledger` | `GET /api/royalties/bling-bling` | Keep auth dynamic while safely caching the expensive read per payee with `ctx.props`. |
+| `/demo/mannie-fresh-receipts` | `GET /api/mannie-fresh/receipts?era=late-90s&utm_source=mixtape` | Improve hit ratio by mapping equivalent URLs to one cache key; freshness still comes from TTL and purges. |
+| `/demo/back-that-cache-up` | `POST /api/back-that-cache-up/bling-bling` | Invalidate cached read models from the entrypoints that own those cache entries. |
 
 Each page runs its request automatically on load and has a button to run it again. On a deployed Worker, run a page twice and watch `Cf-Cache-Status` plus the body `runId` to prove when the cached entrypoint did or did not run.
 
@@ -105,6 +105,8 @@ The Wrangler config makes that explicit:
 
 `TheBlockIsHot` is the cached catalog entrypoint. It returns record data for songs including `Back That Azz Up`, `Tha Block Is Hot`, and `Bling Bling`.
 
+The point: Workers Cache lets an inner entrypoint behave like a server-rendered origin. It can render once on a miss, attach ordinary HTTP cache headers, and then stop running while the cached representation is fresh or being refreshed in the background.
+
 ```mermaid
 flowchart LR
   Client[Accept: application/json] --> Gateway[Normalize Accept]
@@ -122,11 +124,13 @@ Look for:
 - `Cache-Tag: records,record:<slug>`
 - A stable `runId` on cache hits
 
-This shows one URL with multiple cached representations. JSON and HTML are separate variants because the response uses `Vary: Accept`.
+This connects to two Workers Cache features from the docs and blog post: cached Worker entrypoints and `Vary`. One URL can have multiple cached representations, and JSON and HTML are separate variants because the response uses `Vary: Accept`.
 
 ### Bling Bling Ledger
 
 `BlingBlingLedger` is the authenticated, per-artist cache demo. The gateway can receive `Authorization: Bearer mannie-fresh`, but it removes `Authorization` before calling the cached entrypoint. The artist identity moves into `ctx.props`.
+
+The point: Workers Cache can make authenticated read APIs cacheable without choosing between correctness and hit ratio. The gateway still runs every time to authorize the caller, but the expensive ledger entrypoint is cached per `ctx.props`, so one payee cannot receive another payee's cached response.
 
 ```mermaid
 flowchart LR
@@ -144,11 +148,13 @@ Look for:
 - `Cache-Tag` values for `ledger`, `record:<slug>`, and `payee:<artist>`
 - Different cached responses when the payee changes
 
-This shows how authenticated APIs can keep safety and still get cache hits. The token does not become the cache key. The trusted identity in `ctx.props` partitions the cache.
+This connects to the blog post's multi-tenant safety story. The token does not become the cache key, and the response is not globally shared across all authenticated users. The trusted identity in `ctx.props` partitions the cache automatically for calls through `ctx.exports`.
 
 ### Mannie Fresh Receipts
 
 `MannieFreshReceipts` shows custom cache keys. The public URL can contain tracking parameters, but the gateway chooses a canonical cache key for the inner entrypoint.
+
+The point: this example is not saying the cache is always fresh because query parameters were stripped. It is saying the cache key should match the thing that actually changes the response. If `utm_source=mixtape` and `utm_source=billboard` produce identical receipts, they should share one cached response. Freshness still comes from `Cache-Control`, `stale-while-revalidate`, and explicit purges.
 
 ```mermaid
 flowchart LR
@@ -165,11 +171,13 @@ Look for:
 - `ignoredParams` in the response body
 - Stable `runId` even when `utm_source` changes
 
-This shows how a gateway can protect cache hit ratio by collapsing URLs that are different for analytics but identical for rendering.
+This connects to the cache-key controls in Workers Cache. A gateway can protect hit ratio by collapsing URLs that are different for analytics but identical for rendering, while still leaving meaningful inputs like `era` in the key.
 
 ### Back That Cache Up
 
 `Back That Cache Up` is the write path. `POST` requests are not cacheable, so the gateway always runs. The important part is what happens after the write: each cached entrypoint purges the tags it owns.
+
+The point: Workers Cache gives the Worker code a first-class invalidation path. You do not purge a zone or a separate product. The entrypoint that produced the cached response can purge its own `Cache-Tag` namespace after a write.
 
 ```mermaid
 flowchart LR
@@ -189,7 +197,7 @@ Look for:
 - One purge result per cached entrypoint
 - A new `MISS` on the next matching read after purge
 
-This shows the scoping rule that matters most for purges: a purge is scoped to the entrypoint that calls it. The gateway does not purge on behalf of the cached entrypoints. It asks each entrypoint to invalidate its own cache.
+This connects to programmatic purges by tag and the per-entrypoint cache model. A purge is scoped to the entrypoint that calls it. The gateway does not purge on behalf of the cached entrypoints. It asks each entrypoint to invalidate its own cache.
 
 ## Code Map
 
@@ -207,7 +215,7 @@ This shows the scoping rule that matters most for purges: a purge is scoped to t
 1. Start at `/` and explain that the UI pages are not the cached APIs. They are teaching pages.
 2. Open `/demo/the-block-is-hot` and run it twice. Point at `Cf-Cache-Status`, `Vary`, and stable `runId`.
 3. Open `/demo/bling-bling-ledger`. Explain why the gateway strips `Authorization` and why `ctx.props` is safer than token-shaped cache keys.
-4. Open `/demo/mannie-fresh-receipts`. Change `utm_source` and show that the custom key keeps the response cacheable under one canonical key.
+4. Open `/demo/mannie-fresh-receipts`. Change `utm_source` and explain that this is cache-key normalization, not a freshness mechanism.
 5. Open `/demo/back-that-cache-up`. Run the purge, then return to a read endpoint and show a fresh miss.
 
 ## Verification

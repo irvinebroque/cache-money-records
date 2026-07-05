@@ -28,6 +28,7 @@ interface DemoPage {
 	readonly title: string;
 	readonly kicker: string;
 	readonly summary: string;
+	readonly point: string;
 	readonly feature: string;
 	readonly method: "GET" | "POST";
 	readonly apiPath: string;
@@ -86,6 +87,7 @@ const DEMO_PAGES = [
 		title: "The Block Is Hot",
 		kicker: "Cached catalog reads with Vary",
 		summary: "One record URL can return HTML or JSON. The gateway normalizes Accept, then the cached TheBlockIsHot entrypoint owns the cache headers, tags, and variants.",
+		point: "Workers Cache lets an inner entrypoint behave like a server-rendered origin: render once on MISS, then serve the same representation from cache without running that entrypoint again.",
 		feature: "Vary: Accept plus stale-while-revalidate on a named WorkerEntrypoint",
 		method: "GET",
 		apiPath: "/api/records/tha-block-is-hot",
@@ -105,6 +107,7 @@ const DEMO_PAGES = [
 		title: "Bling Bling Ledger",
 		kicker: "Authenticated cache entries partitioned by ctx.props",
 		summary: "The gateway accepts an Authorization header, strips it before the cached call, and passes the payee through ctx.props so each artist gets a safe ledger cache entry.",
+		point: "Workers Cache makes authenticated reads cacheable without leaking data: the gateway still authorizes every request, while ctx.props partitions the cached backend response per payee.",
 		feature: "Per-user caching without keying the cache on bearer tokens",
 		method: "GET",
 		apiPath: "/api/royalties/bling-bling",
@@ -123,7 +126,8 @@ const DEMO_PAGES = [
 		slug: "mannie-fresh-receipts",
 		title: "Mannie Fresh Receipts",
 		kicker: "Custom cache keys collapse campaign noise",
-		summary: "Tracking parameters are useful for marketing and terrible for hit ratio. The gateway forwards the request with cf.cacheKey so utm_source does not create a new receipt cache entry.",
+		summary: "Tracking parameters are useful for marketing and terrible for hit ratio. The gateway forwards the request with cf.cacheKey so utm_source does not create a different receipt cache entry for identical content.",
+		point: "This is not about making the cache fresher. It is about making the key correct: requests that produce the same receipt should share one cache entry, while freshness still comes from Cache-Control and purges.",
 		feature: "Gateway-selected cf.cacheKey for a cached inner entrypoint",
 		method: "GET",
 		apiPath: "/api/mannie-fresh/receipts?era=late-90s&utm_source=mixtape",
@@ -143,6 +147,7 @@ const DEMO_PAGES = [
 		title: "Back That Cache Up",
 		kicker: "Programmatic purge from the owning entrypoints",
 		summary: "A write path cannot be cached, but it can invalidate every cached read model that depends on the changed record. Each cached entrypoint purges its own tags.",
+		point: "Workers Cache gives code a first-class invalidation path: after a write, the entrypoints that own cached responses purge their own tags without touching any zone-level cache.",
 		feature: "ctx.cache.purge({ tags }) scoped to the entrypoint that owns cached responses",
 		method: "POST",
 		apiPath: "/api/back-that-cache-up/bling-bling",
@@ -660,6 +665,7 @@ function renderHome(url: URL): string {
 		<a class="card demo-card" href="/demo/${escapeHtml(demo.slug)}">
 			<span class="eyebrow">${escapeHtml(demo.kicker)}</span>
 			<strong>${escapeHtml(demo.title)}</strong>
+			<span class="point">The point: ${escapeHtml(demo.point)}</span>
 			<span>${escapeHtml(demo.summary)}</span>
 			<code>${escapeHtml(demo.method)} ${escapeHtml(demo.apiPath)}</code>
 		</a>`).join("");
@@ -700,6 +706,7 @@ function renderDemoPage(url: URL, demo: DemoPage): string {
 		<section class="hero detail-hero">
 			<p class="badge">${escapeHtml(demo.kicker)}</p>
 			<h1>${escapeHtml(demo.title)}</h1>
+			<p class="point-callout"><strong>The point:</strong> ${escapeHtml(demo.point)}</p>
 			<p>${escapeHtml(demo.summary)}</p>
 			<p class="muted">Feature: <code>${escapeHtml(demo.feature)}</code></p>
 		</section>
@@ -871,9 +878,12 @@ button:disabled { cursor: wait; opacity: 0.6; }
 .card { display: flex; min-height: 260px; flex-direction: column; gap: 14px; padding: 22px; color: var(--text); }
 .card strong { font-size: 1.45rem; letter-spacing: -0.04em; }
 .card span:not(.eyebrow) { color: var(--muted); line-height: 1.55; }
+.card .point { color: var(--text); }
 .card code { margin-top: auto; font-size: 0.78rem; white-space: pre-wrap; }
 .panel { padding: 22px; }
 .crumb { margin-bottom: 22px; color: var(--muted); }
+.point-callout { max-width: 920px; padding: 16px 18px; border: 1px solid #5b4929; border-radius: 18px; background: #19150d; color: var(--text); }
+.point-callout strong { color: var(--gold); }
 .flow-diagram { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; margin: 0; padding: 0; list-style: none; }
 .flow-diagram li { position: relative; min-height: 210px; padding: 18px; border: 1px solid #493d2a; border-radius: 18px; background: linear-gradient(180deg, var(--panel-strong), #12110f); }
 .flow-diagram li:not(:last-child)::after { content: "->"; position: absolute; top: 50%; right: -18px; z-index: 1; color: var(--gold); font-weight: 900; }
